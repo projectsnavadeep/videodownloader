@@ -1,6 +1,5 @@
 const express = require('express');
 const cors = require('cors');
-const ytdl = require('ytdl-core');
 const youtubedl = require('youtube-dl-exec');
 const path = require('path');
 
@@ -19,7 +18,7 @@ app.get('/api/health', (req, res) => {
 
 // Helper function to detect platform
 function detectPlatform(url) {
-  if (ytdl.validateURL(url)) return 'youtube';
+  if (url.includes('youtube.com') || url.includes('youtu.be')) return 'youtube';
   if (url.includes('instagram.com') || url.includes('instagr.am')) return 'instagram';
   if (url.includes('facebook.com') || url.includes('fb.watch')) return 'facebook';
   if (url.includes('twitter.com') || url.includes('x.com')) return 'twitter';
@@ -57,42 +56,51 @@ app.post('/api/formats', async (req, res) => {
   }
 });
 
-// YouTube-specific format handler
+// YouTube-specific format handler - Using yt-dlp for reliability
 async function handleYouTubeFormats(url, res) {
   try {
+    console.log(`Fetching YouTube formats for: ${url}`);
 
-    // Get video info with all formats
-    const info = await ytdl.getInfo(url);
+    // Use yt-dlp which handles YouTube's anti-bot measures
+    const info = await youtubedl(url, {
+      dumpSingleJson: true,
+      noCheckCertificates: true,
+      noWarnings: true,
+      preferFreeFormats: true,
+      addHeader: [
+        'referer:youtube.com',
+        'user-agent:Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      ]
+    });
     
-    // Extract ALL formats (including video-only high quality)
-    const allFormats = info.formats
-      .filter(format => {
-        // Include all video formats and audio formats
-        return format.hasVideo || format.hasAudio;
-      })
-      .map(format => ({
-        itag: format.itag,
-        quality: format.qualityLabel || (format.hasAudio && !format.hasVideo ? 'Audio Only' : 'Unknown'),
-        format: format.container || 'mp4',
-        hasVideo: format.hasVideo,
-        hasAudio: format.hasAudio,
-        filesize: format.contentLength ? parseInt(format.contentLength) : null,
-        filesizeText: format.contentLength 
-          ? formatBytes(parseInt(format.contentLength))
+    // Extract ALL formats (yt-dlp provides comprehensive format list)
+    const formats = info.formats || [];
+    
+    const allFormats = formats
+      .filter(f => f.vcodec !== 'none' || f.acodec !== 'none')
+      .map(f => ({
+        itag: f.format_id,
+        quality: f.format_note || (f.height ? `${f.height}p` : (f.acodec !== 'none' && f.vcodec === 'none' ? 'Audio Only' : 'Unknown')),
+        format: f.ext || 'mp4',
+        hasVideo: f.vcodec !== 'none',
+        hasAudio: f.acodec !== 'none',
+        filesize: f.filesize || f.filesize_approx || null,
+        filesizeText: (f.filesize || f.filesize_approx)
+          ? formatBytes(f.filesize || f.filesize_approx)
           : 'Unknown size',
-        mimeType: format.mimeType,
-        bitrate: format.bitrate,
-        type: format.hasVideo && format.hasAudio ? 'video+audio' : 
-              format.hasVideo ? 'video-only' : 'audio'
+        mimeType: `video/${f.ext || 'mp4'}`,
+        bitrate: f.tbr,
+        fps: f.fps,
+        type: (f.vcodec !== 'none' && f.acodec !== 'none') ? 'video+audio' : 
+              (f.vcodec !== 'none') ? 'video-only' : 'audio'
       }));
 
-    // Prioritize formats with both video and audio (easier to download)
+    // Prioritize formats with both video and audio
     const videoWithAudio = allFormats.filter(f => f.hasVideo && f.hasAudio);
     const videoOnly = allFormats.filter(f => f.hasVideo && !f.hasAudio);
     const audioOnly = allFormats.filter(f => f.hasAudio && !f.hasVideo);
 
-    // For video formats, show highest quality available
-    // If no combined formats, show video-only formats
+    // Show combined formats if available, otherwise show video-only
     const videoFormats = videoWithAudio.length > 0 ? videoWithAudio : videoOnly;
     const audioFormats = audioOnly;
 
@@ -104,12 +112,15 @@ async function handleYouTubeFormats(url, res) {
         return getHeight(b) - getHeight(a);
       });
 
+    console.log(`Found ${videoFormats.length} video formats, ${audioFormats.length} audio formats`);
+    console.log(`Available qualities: ${uniqueQualities.join(', ')}`);
+
     res.json({
       success: true,
-      title: info.videoDetails.title,
-      thumbnail: info.videoDetails.thumbnails?.[0]?.url,
-      duration: info.videoDetails.lengthSeconds,
-      author: info.videoDetails.author?.name,
+      title: info.title || 'Unknown Title',
+      thumbnail: info.thumbnail || info.thumbnails?.[0]?.url || '',
+      duration: info.duration || 0,
+      author: info.uploader || info.channel || 'Unknown',
       formats: {
         video: videoFormats,
         audio: audioFormats,
