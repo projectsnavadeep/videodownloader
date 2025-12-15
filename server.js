@@ -240,12 +240,11 @@ async function handleYouTubeDownload(url, itag, res) {
   try {
     console.log(`YouTube download request - URL: ${url}, itag: ${itag}`);
     
-    // Use yt-dlp which handles YouTube's anti-bot measures
+    // Get video info first
     const info = await youtubedl(url, {
       dumpSingleJson: true,
       noCheckCertificates: true,
-      noWarnings: true,
-      preferFreeFormats: true
+      noWarnings: true
     });
 
     const title = sanitizeFilename(info.title || 'download');
@@ -258,11 +257,11 @@ async function handleYouTubeDownload(url, itag, res) {
     console.log(`Downloading: ${title}`);
     console.log(`Format itag: ${itag || 'best'}`);
 
-    // Use yt-dlp to download with specific format
+    // Use yt-dlp's raw download with proper streaming
     const format = itag || 'best[ext=mp4]/best';
     
-    const { spawn } = require('child_process');
-    const ytDlpPath = require('youtube-dl-exec').binaryPath;
+    // Use youtube-dl-exec's raw execution
+    const ytdlpExec = require('youtube-dl-exec').raw;
     
     const args = [
       '-f', format,
@@ -272,22 +271,22 @@ async function handleYouTubeDownload(url, itag, res) {
       url
     ];
 
-    const downloadProcess = spawn(ytDlpPath, args);
+    const downloadStream = ytdlpExec(args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
-    downloadProcess.stdout.pipe(res);
+    downloadStream.stdout.pipe(res);
 
-    downloadProcess.stderr.on('data', (data) => {
+    downloadStream.stderr.on('data', (data) => {
       console.log(`yt-dlp: ${data.toString().trim()}`);
     });
 
-    downloadProcess.on('error', (error) => {
+    downloadStream.on('error', (error) => {
       console.error('yt-dlp process error:', error);
       if (!res.headersSent) {
         res.status(500).json({ error: 'Download failed', message: error.message });
       }
     });
 
-    downloadProcess.on('close', (code) => {
+    downloadStream.on('close', (code) => {
       if (code !== 0 && code !== null) {
         console.error(`yt-dlp process exited with code ${code}`);
       } else {
@@ -327,8 +326,7 @@ async function handleGenericDownload(url, itag, res) {
     // Download and stream the file
     const format = itag || 'best[ext=mp4]/best';
     
-    const { spawn } = require('child_process');
-    const ytDlpPath = require('youtube-dl-exec').binaryPath;
+    const ytdlpExec = require('youtube-dl-exec').raw;
     
     const args = [
       '-f', format,
@@ -338,21 +336,21 @@ async function handleGenericDownload(url, itag, res) {
       url
     ];
 
-    const downloadProcess = spawn(ytDlpPath, args);
-    downloadProcess.stdout.pipe(res);
+    const downloadStream = ytdlpExec(args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    downloadStream.stdout.pipe(res);
 
-    downloadProcess.stderr.on('data', (data) => {
+    downloadStream.stderr.on('data', (data) => {
       console.log(`yt-dlp: ${data.toString().trim()}`);
     });
 
-    downloadProcess.on('error', (error) => {
+    downloadStream.on('error', (error) => {
       console.error('Generic download error:', error);
       if (!res.headersSent) {
         res.status(500).json({ error: 'Download failed', message: error.message });
       }
     });
 
-    downloadProcess.on('close', (code) => {
+    downloadStream.on('close', (code) => {
       if (code !== 0 && code !== null) {
         console.error(`yt-dlp process exited with code ${code}`);
       } else {
