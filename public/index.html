@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>UltraGrab - Universal Video Downloader</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <h1 class="logo">⚡ UltraGrab</h1>
+            <p class="tagline">Universal Video & Audio Downloader</p>
+        </header>
+
+        <!-- Main Input Section -->
+        <section class="input-section">
+            <div class="input-wrapper">
+                <input 
+                    type="text" 
+                    id="urlInput" 
+                    class="url-input" 
+                    placeholder="Paste video link here (YouTube, Instagram, Facebook, etc.)"
+                    autocomplete="off"
+                >
+                <button id="fetchBtn" class="btn btn-primary">
+                    <span class="btn-text">Fetch Formats</span>
+                    <span class="loader" style="display: none;"></span>
+                </button>
+            </div>
+            <div id="errorMsg" class="error-msg"></div>
+        </section>
+
+        <!-- Video Info Section -->
+        <section id="videoInfo" class="video-info" style="display: none;">
+            <div class="video-preview">
+                <img id="thumbnail" src="" alt="Video thumbnail" class="thumbnail">
+                <div class="video-meta">
+                    <h2 id="videoTitle" class="video-title"></h2>
+                    <p id="videoAuthor" class="video-author"></p>
+                    <p id="videoDuration" class="video-duration"></p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Format Selection Section -->
+        <section id="formatSection" class="format-section" style="display: none;">
+            <h3 class="section-title">Select Quality & Format</h3>
+            
+            <!-- Video Formats -->
+            <div id="videoFormats" class="format-group">
+                <h4 class="format-group-title">🎥 Video (with audio)</h4>
+                <div id="videoFormatList" class="format-list"></div>
+            </div>
+
+            <!-- Audio Formats -->
+            <div id="audioFormats" class="format-group" style="display: none;">
+                <h4 class="format-group-title">🎵 Audio Only</h4>
+                <div id="audioFormatList" class="format-list"></div>
+            </div>
+        </section>
+
+        <!-- Download Progress -->
+        <section id="downloadProgress" class="download-progress" style="display: none;">
+            <div class="progress-bar">
+                <div class="progress-fill"></div>
+            </div>
+            <p class="progress-text">Preparing download...</p>
+        </section>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <p>✅ No login • No ads • No watermarks • Real downloads only</p>
+            <p class="supported-platforms">Supports: YouTube, Instagram, Facebook, LinkedIn, Reddit, Twitter & more</p>
+        </footer>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
