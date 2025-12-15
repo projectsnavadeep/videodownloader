@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const ytdl = require('@distube/ytdl-core');
+const youtubedl = require('youtube-dl-exec');
 const path = require('path');
 
 const app = express();
@@ -16,6 +17,18 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'UltraGrab API is running' });
 });
 
+// Helper function to detect platform
+function detectPlatform(url) {
+  if (ytdl.validateURL(url)) return 'youtube';
+  if (url.includes('instagram.com') || url.includes('instagr.am')) return 'instagram';
+  if (url.includes('facebook.com') || url.includes('fb.watch')) return 'facebook';
+  if (url.includes('twitter.com') || url.includes('x.com')) return 'twitter';
+  if (url.includes('reddit.com')) return 'reddit';
+  if (url.includes('linkedin.com')) return 'linkedin';
+  if (url.includes('tiktok.com')) return 'tiktok';
+  return 'generic';
+}
+
 // Get video formats
 app.post('/api/formats', async (req, res) => {
   try {
@@ -25,21 +38,36 @@ app.post('/api/formats', async (req, res) => {
       return res.status(400).json({ error: 'URL is required' });
     }
 
-    // Validate URL
-    if (!ytdl.validateURL(url)) {
-      return res.status(400).json({ 
-        error: 'Invalid or unsupported URL',
-        message: 'Currently supports YouTube videos. More platforms coming soon.'
-      });
+    const platform = detectPlatform(url);
+    console.log(`Detected platform: ${platform} for URL: ${url}`);
+
+    // Use YouTube-specific handler for better quality
+    if (platform === 'youtube') {
+      return await handleYouTubeFormats(url, res);
+    } else {
+      return await handleGenericFormats(url, res);
     }
 
-    // Get video info
+  } catch (error) {
+    console.error('Format fetch error:', error);
+    res.status(500).json({ 
+      error: 'Failed to fetch formats',
+      message: error.message 
+    });
+  }
+});
+
+// YouTube-specific format handler
+async function handleYouTubeFormats(url, res) {
+  try {
+
+    // Get video info with all formats
     const info = await ytdl.getInfo(url);
     
-    // Extract formats
-    const formats = info.formats
+    // Extract ALL formats (including video-only high quality)
+    const allFormats = info.formats
       .filter(format => {
-        // Filter out formats without video or audio
+        // Include all video formats and audio formats
         return format.hasVideo || format.hasAudio;
       })
       .map(format => ({
@@ -53,17 +81,24 @@ app.post('/api/formats', async (req, res) => {
           ? formatBytes(parseInt(format.contentLength))
           : 'Unknown size',
         mimeType: format.mimeType,
+        bitrate: format.bitrate,
         type: format.hasVideo && format.hasAudio ? 'video+audio' : 
-              format.hasVideo ? 'video' : 'audio'
+              format.hasVideo ? 'video-only' : 'audio'
       }));
 
-    // Group formats
-    const videoFormats = formats.filter(f => f.hasVideo && f.hasAudio);
-    const audioFormats = formats.filter(f => f.hasAudio && !f.hasVideo);
+    // Prioritize formats with both video and audio (easier to download)
+    const videoWithAudio = allFormats.filter(f => f.hasVideo && f.hasAudio);
+    const videoOnly = allFormats.filter(f => f.hasVideo && !f.hasAudio);
+    const audioOnly = allFormats.filter(f => f.hasAudio && !f.hasVideo);
 
-    // Get best quality options
+    // For video formats, show highest quality available
+    // If no combined formats, show video-only formats
+    const videoFormats = videoWithAudio.length > 0 ? videoWithAudio : videoOnly;
+    const audioFormats = audioOnly;
+
+    // Get unique quality labels sorted by resolution
     const uniqueQualities = [...new Set(videoFormats.map(f => f.quality))]
-      .filter(q => q !== 'Unknown')
+      .filter(q => q !== 'Unknown' && q !== 'Audio Only')
       .sort((a, b) => {
         const getHeight = (q) => parseInt(q.match(/\d+/)?.[0] || 0);
         return getHeight(b) - getHeight(a);
@@ -83,13 +118,85 @@ app.post('/api/formats', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Format fetch error:', error);
+    console.error('YouTube format fetch error:', error);
     res.status(500).json({ 
-      error: 'Failed to fetch formats',
+      error: 'Failed to fetch YouTube formats',
       message: error.message 
     });
   }
-});
+}
+
+// Generic format handler for other platforms (Instagram, Facebook, etc.)
+async function handleGenericFormats(url, res) {
+  try {
+    // Use yt-dlp for universal support
+    const info = await youtubedl(url, {
+      dumpSingleJson: true,
+      noCheckCertificates: true,
+      noWarnings: true,
+      preferFreeFormats: true,
+      addHeader: [
+        'referer:youtube.com',
+        'user-agent:Mozilla/5.0'
+      ]
+    });
+
+    // Extract formats from yt-dlp response
+    const formats = info.formats || [];
+    
+    const processedFormats = formats
+      .filter(f => f.vcodec !== 'none' || f.acodec !== 'none')
+      .map(f => ({
+        itag: f.format_id,
+        quality: f.format_note || f.height ? `${f.height}p` : 'Unknown',
+        format: f.ext || 'mp4',
+        hasVideo: f.vcodec !== 'none',
+        hasAudio: f.acodec !== 'none',
+        filesize: f.filesize || f.filesize_approx || null,
+        filesizeText: f.filesize || f.filesize_approx 
+          ? formatBytes(f.filesize || f.filesize_approx)
+          : 'Unknown size',
+        mimeType: `video/${f.ext || 'mp4'}`,
+        bitrate: f.tbr,
+        type: (f.vcodec !== 'none' && f.acodec !== 'none') ? 'video+audio' : 
+              (f.vcodec !== 'none') ? 'video-only' : 'audio'
+      }));
+
+    const videoWithAudio = processedFormats.filter(f => f.hasVideo && f.hasAudio);
+    const videoOnly = processedFormats.filter(f => f.hasVideo && !f.hasAudio);
+    const audioOnly = processedFormats.filter(f => f.hasAudio && !f.hasVideo);
+
+    const videoFormats = videoWithAudio.length > 0 ? videoWithAudio : videoOnly;
+    const audioFormats = audioOnly;
+
+    const uniqueQualities = [...new Set(videoFormats.map(f => f.quality))]
+      .filter(q => q !== 'Unknown' && q !== 'Audio Only')
+      .sort((a, b) => {
+        const getHeight = (q) => parseInt(q.match(/\d+/)?.[0] || 0);
+        return getHeight(b) - getHeight(a);
+      });
+
+    res.json({
+      success: true,
+      title: info.title || 'Unknown Title',
+      thumbnail: info.thumbnail || info.thumbnails?.[0]?.url || '',
+      duration: info.duration || 0,
+      author: info.uploader || info.channel || 'Unknown',
+      formats: {
+        video: videoFormats,
+        audio: audioFormats,
+        qualities: uniqueQualities
+      }
+    });
+
+  } catch (error) {
+    console.error('Generic format fetch error:', error);
+    res.status(500).json({ 
+      error: 'Failed to fetch video formats',
+      message: 'This platform may not be supported or the video is private/restricted. Try a different URL.'
+    });
+  }
+}
 
 // Download video
 app.get('/api/download', async (req, res) => {
@@ -100,10 +207,26 @@ app.get('/api/download', async (req, res) => {
       return res.status(400).json({ error: 'URL is required' });
     }
 
-    if (!ytdl.validateURL(url)) {
-      return res.status(400).json({ error: 'Invalid YouTube URL' });
+    const platform = detectPlatform(url);
+
+    // Use YouTube-specific downloader
+    if (platform === 'youtube') {
+      return await handleYouTubeDownload(url, itag, res);
+    } else {
+      return await handleGenericDownload(url, itag, res);
     }
 
+  } catch (error) {
+    console.error('Download error:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Download failed', message: error.message });
+    }
+  }
+});
+
+// YouTube download handler
+async function handleYouTubeDownload(url, itag, res) {
+  try {
     // Get video info for filename
     const info = await ytdl.getInfo(url);
     const title = sanitizeFilename(info.videoDetails.title);
@@ -119,26 +242,95 @@ app.get('/api/download', async (req, res) => {
     // Set headers for download
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.setHeader('Content-Type', selectedFormat?.mimeType || 'video/mp4');
-
-    // Stream the video
-    const downloadOptions = itag ? { quality: itag } : { quality: 'highest' };
     
-    ytdl(url, downloadOptions)
-      .pipe(res)
-      .on('error', (error) => {
-        console.error('Download stream error:', error);
-        if (!res.headersSent) {
-          res.status(500).json({ error: 'Download failed', message: error.message });
-        }
-      });
+    // If filesize is known, set Content-Length
+    if (selectedFormat?.contentLength) {
+      res.setHeader('Content-Length', selectedFormat.contentLength);
+    }
+
+    console.log(`Downloading: ${title}`);
+    console.log(`Format: ${selectedFormat?.qualityLabel || 'highest'} (itag: ${itag || 'auto'})`);
+
+    // Download options - use filter to get exact format
+    const downloadOptions = {
+      quality: itag || 'highest',
+      filter: format => {
+        if (!itag) return format.hasVideo && format.hasAudio;
+        return format.itag == itag;
+      }
+    };
+    
+    // Stream the video with error handling
+    const stream = ytdl(url, downloadOptions);
+    
+    stream.on('error', (error) => {
+      console.error('Download stream error:', error);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Download failed', message: error.message });
+      }
+    });
+
+    stream.on('info', (info, format) => {
+      console.log(`Streaming format: ${format.qualityLabel} (${format.container})`);
+    });
+
+    stream.pipe(res);
 
   } catch (error) {
-    console.error('Download error:', error);
+    console.error('YouTube download error:', error);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Download failed', message: error.message });
     }
   }
-});
+}
+
+// Generic download handler
+async function handleGenericDownload(url, itag, res) {
+  try {
+    // Use yt-dlp to download
+    const output = await youtubedl(url, {
+      dumpSingleJson: true,
+      noCheckCertificates: true,
+      noWarnings: true
+    });
+
+    const title = sanitizeFilename(output.title || 'download');
+    const ext = output.ext || 'mp4';
+    const filename = `${title}.${ext}`;
+
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Type', `video/${ext}`);
+
+    console.log(`Downloading: ${title} from ${url}`);
+
+    // Download and stream the file
+    const format = itag || 'best';
+    const downloadStream = youtubedl.exec(url, {
+      format: format,
+      output: '-',  // Output to stdout
+      noCheckCertificates: true
+    });
+
+    downloadStream.stdout.pipe(res);
+
+    downloadStream.stderr.on('data', (data) => {
+      console.log(`yt-dlp: ${data}`);
+    });
+
+    downloadStream.on('error', (error) => {
+      console.error('Generic download error:', error);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Download failed', message: error.message });
+      }
+    });
+
+  } catch (error) {
+    console.error('Generic download error:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Download failed', message: error.message });
+    }
+  }
+}
 
 // Utility functions
 function formatBytes(bytes) {
